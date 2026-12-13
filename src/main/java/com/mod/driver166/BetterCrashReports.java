@@ -1,5 +1,8 @@
 package com.mod.driver166;
 
+import com.mod.driver166.util.BetterCrashReportsConfig;
+import com.mod.driver166.util.BetterCrashReportsDiagnostics;
+
 import net.fabricmc.api.ModInitializer;
 
 import org.slf4j.Logger;
@@ -15,6 +18,8 @@ public class BetterCrashReports implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		BetterCrashReportsConfig.ensureDefaultFile();
+		BetterCrashReportsDiagnostics.warmUp();
 		// This code runs as soon as Minecraft is in a mod-load-ready state.
 		// However, some things (like resources) may still be uninitialized.
 		// Proceed with mild caution.
