@@ -1,6 +1,12 @@
 package com.mod.driver166.mixin;
 
 import com.google.common.collect.Lists;
+import com.mod.driver166.util.BetterCrashReportsLang;
+import com.mod.driver166.util.BetterCrashReportsConfig;
+import com.mod.driver166.util.Suspect;
+import com.mod.driver166.util.SystemDetailsLocalizer;
+import com.mod.driver166.util.CauseAdvice;
+import com.mod.driver166.util.BetterCrashReportsDiagnostics;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.metadata.*;
@@ -24,6 +30,25 @@ import java.util.*;
 
 @Mixin(CrashReport.class)
 public abstract class CrashReportMixin {
+    /**
+     * Translates {@code key}, falling back to the hard-coded en_us / zh_cn
+     * text when Minecraft's language manager is not ready (for example when a
+     * mod crashes during onInitialize, where every key would otherwise be
+     * printed as-is).
+     */
+    @Unique
+    private static String tr(String key, Object... args) {
+        try {
+            String translated = Text.translatable(key, args).getString();
+            if (translated != null && !translated.isEmpty() && !translated.equals(key)) {
+                return translated;
+            }
+        } catch (Throwable ignored) {
+            // Language manager is not available yet - use the hard-coded text below.
+        }
+        return BetterCrashReportsLang.get(key, args);
+    }
+
     @Shadow
     public abstract String getMessage();
     @Shadow
@@ -37,77 +62,650 @@ public abstract class CrashReportMixin {
 
     @Unique
     private static final DateTimeFormatter DATE_TIME_FORMATTER;
-    @Unique
-    private static String generateWittyComment() {
-        // 将原来的字符串数组替换为翻译键数组
-        String[] translationKeys = new String[]{
-                "crash.better-crash-report.comment.0",
-                "crash.better-crash-report.comment.1",
-                "crash.better-crash-report.comment.2",
-                "crash.better-crash-report.comment.3",
-                "crash.better-crash-report.comment.4",
-                "crash.better-crash-report.comment.5",
-                "crash.better-crash-report.comment.6",
-                "crash.better-crash-report.comment.7",
-                "crash.better-crash-report.comment.8",
-                "crash.better-crash-report.comment.9",
-                "crash.better-crash-report.comment.10",
-                "crash.better-crash-report.comment.11",
-                "crash.better-crash-report.comment.12",
-                "crash.better-crash-report.comment.13",
-                "crash.better-crash-report.comment.14",
-                "crash.better-crash-report.comment.15",
-                "crash.better-crash-report.comment.16",
-                "crash.better-crash-report.comment.17",
-                "crash.better-crash-report.comment.18",
-                "crash.better-crash-report.comment.19",
-                "crash.better-crash-report.comment.20",
-                "crash.better-crash-report.comment.21",
-                "crash.better-crash-report.comment.22",
-                "crash.better-crash-report.comment.23",
-                "crash.better-crash-report.comment.24",
-                "crash.better-crash-report.comment.25",
-                "crash.better-crash-report.comment.26",
-                "crash.better-crash-report.comment.27",
-                "crash.better-crash-report.comment.28",
-                "crash.better-crash-report.comment.29",
-                "crash.better-crash-report.comment.30",
-                "crash.better-crash-report.comment.31",
-                "crash.better-crash-report.comment.32"
-        };
 
-        try {
-            return Text.translatable(translationKeys[(int)(Util.getMeasuringTimeNano() % (long)translationKeys.length)]).getString();
-        } catch (Throwable var2) {
-            return "Witty comment unavailable :(";
-        }
-    }
     @Unique
-    public List<String> get_mod_list(){
-        List<String> mod_list = new ArrayList<>();
-        for (ModContainer mod : FabricLoader.getInstance().getAllMods()){
-            // 获取真实的模组ID，而不是从toString解析
-            String modId = mod.getMetadata().getId();
-            mod_list.add(modId);
-        }
-        return mod_list;
-    }
+    private static final String[] WITTY_COMMENT_KEYS = new String[]{
+            "crash.better-crash-report.comment.0",
+            "crash.better-crash-report.comment.1",
+            "crash.better-crash-report.comment.2",
+            "crash.better-crash-report.comment.3",
+            "crash.better-crash-report.comment.4",
+            "crash.better-crash-report.comment.5",
+            "crash.better-crash-report.comment.6",
+            "crash.better-crash-report.comment.7",
+            "crash.better-crash-report.comment.8",
+            "crash.better-crash-report.comment.9",
+            "crash.better-crash-report.comment.10",
+            "crash.better-crash-report.comment.11",
+            "crash.better-crash-report.comment.12",
+            "crash.better-crash-report.comment.13",
+            "crash.better-crash-report.comment.14",
+            "crash.better-crash-report.comment.15",
+            "crash.better-crash-report.comment.16",
+            "crash.better-crash-report.comment.17",
+            "crash.better-crash-report.comment.18",
+            "crash.better-crash-report.comment.19",
+            "crash.better-crash-report.comment.20",
+            "crash.better-crash-report.comment.21",
+            "crash.better-crash-report.comment.22",
+            "crash.better-crash-report.comment.23",
+            "crash.better-crash-report.comment.24",
+            "crash.better-crash-report.comment.25",
+            "crash.better-crash-report.comment.26",
+            "crash.better-crash-report.comment.27",
+            "crash.better-crash-report.comment.28",
+            "crash.better-crash-report.comment.29",
+            "crash.better-crash-report.comment.30",
+            "crash.better-crash-report.comment.31",
+            "crash.better-crash-report.comment.32",
+            "crash.better-crash-report.comment.33"
+    };
+
     @Unique
-    public boolean mods_contains_modid(String modid){
-        List<String> mod_list = get_mod_list();
-        return mod_list.contains(modid);
+    private static String generateWittyComment(BetterCrashReportsConfig config) {
+        if (config == null || config.comments == null || config.comments.isOff()) {
+            return "";
+        }
+        boolean chinese = BetterCrashReportsLang.isChinese();
+        List<String> pool = new ArrayList<String>();
+        if (config.comments.useOriginal()) {
+            for (String key : WITTY_COMMENT_KEYS) {
+                pool.add(tr(key));
+            }
+        }
+        pool.addAll(config.comments.customForLanguage(chinese));
+        if (pool.isEmpty()) {
+            return "";
+        }
+        return pool.get(RANDOM.nextInt(pool.size()));
     }
+
+    @Unique
+    private static final Random RANDOM = new Random();
+
+    @Unique
+    private static final Map<String, String> CLASS_MOD_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
+
+    @Unique
+    private static volatile Set<String> MOD_ID_CACHE;
+
+    @Unique
+    private static Set<String> getModIdSet() {
+        if (MOD_ID_CACHE == null) {
+            Set<String> ids = new LinkedHashSet<String>();
+            try {
+                for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
+                    ids.add(mod.getMetadata().getId());
+                }
+            } catch (Throwable ignored) {
+            }
+            MOD_ID_CACHE = ids;
+        }
+        return MOD_ID_CACHE;
+    }
+
+    @Unique
+    public List<String> get_mod_list() {
+        return new ArrayList<String>(getModIdSet());
+    }
+
+    @Unique
+    public boolean mods_contains_modid(String modid) {
+        return modid != null && getModIdSet().contains(modid);
+    }
+
     @Unique
     private static String getModName(String modId) {
-        Optional<ModContainer> optionalContainer = FabricLoader.getInstance().getModContainer(modId);
-        if (optionalContainer.isPresent()) {
-            ModContainer container = optionalContainer.get();
-            return container.getMetadata().getName();
+        try {
+            Optional<ModContainer> optionalContainer = FabricLoader.getInstance().getModContainer(modId);
+            if (optionalContainer.isPresent()) {
+                return optionalContainer.get().getMetadata().getName();
+            }
+        } catch (Throwable ignored) {
         }
         return modId;
     }
+
     @Unique
-    private void genAdvA(StringBuilder stringBuilder, String mod_id){
+    private static String normalizeModToken(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "").replace(".", "");
+    }
+
+    @Unique
+    private static boolean isNonModClass(String className) {
+        return className.startsWith("java.")
+                || className.startsWith("javax.")
+                || className.startsWith("jdk.")
+                || className.startsWith("sun.")
+                || className.startsWith("org.lwjgl")
+                || className.startsWith("io.netty")
+                || className.startsWith("com.google")
+                || className.startsWith("org.apache")
+                || className.startsWith("org.spongepowered")
+                || className.startsWith("it.unimi");
+    }
+
+    @Unique
+    private static int suspectPriority(String id) {
+        if ("minecraft".equals(id) || "fabricloader".equals(id)
+                || "fabric-api".equals(id) || "mixinextras".equals(id)
+                || id.startsWith("fabric-")) {
+            return 2;
+        }
+        return 1;
+    }
+
+    @Unique
+    private static String findModForClass(String className) {
+        if (className == null || className.isEmpty() || isNonModClass(className)) {
+            return null;
+        }
+        if (className.startsWith("net.minecraft") || className.startsWith("com.mojang")) {
+            return "minecraft";
+        }
+        String cached = CLASS_MOD_CACHE.get(className);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        String found = null;
+        try {
+            String resource = className.replace('.', '/') + ".class";
+            for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
+                try {
+                    if (mod.findPath(resource).isPresent()) {
+                        found = mod.getMetadata().getId();
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (found == null) {
+            String normalizedClass = normalizeModToken(className);
+            for (String id : getModIdSet()) {
+                String normalizedId = normalizeModToken(id);
+                if (normalizedId.length() >= 3 && normalizedClass.contains(normalizedId)) {
+                    found = id;
+                    break;
+                }
+            }
+        }
+        CLASS_MOD_CACHE.put(className, found == null ? "" : found);
+        return found;
+    }
+
+    @Unique
+    private static String findModForMixinMethod(String methodName) {
+        if (methodName == null || methodName.indexOf('$') < 0) {
+            return null;
+        }
+        try {
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("^(?:handler|redirect|wrapOperation|modifyVariable|modifyArg|modifyArgs|modifyConstant|modifyReturnValue|modifyExpressionValue|localcapture|transform)\\$[^$]+\\$([A-Za-z0-9_.-]+)\\$")
+                    .matcher(methodName);
+            if (matcher.find()) {
+                String candidate = matcher.group(1);
+                if (getModIdSet().contains(candidate)) {
+                    return candidate;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        for (String token : methodName.split("\\$")) {
+            if (getModIdSet().contains(token)) {
+                return token;
+            }
+        }
+        return null;
+    }
+
+    @Unique
+    private static String findExplicitMod(String cause) {
+        try {
+            java.util.regex.Matcher provided = java.util.regex.Pattern
+                    .compile("provided by '?([a-z0-9_.-]+)'?")
+                    .matcher(cause);
+            if (provided.find() && !"java".equals(provided.group(1))
+                    && getModIdSet().contains(provided.group(1))) {
+                return provided.group(1);
+            }
+            for (String line : cause.split("\n")) {
+                String lower = line.toLowerCase(Locale.ROOT);
+                if (!lower.contains("mixin")
+                        || (!lower.contains("apply") && !lower.contains("config"))) {
+                    continue;
+                }
+                java.util.regex.Matcher matcher = java.util.regex.Pattern
+                        .compile("(?:from mod|apply for mod|\\bmod) '?([a-z0-9_.-]+)'?")
+                        .matcher(lower);
+                if (matcher.find() && !"java".equals(matcher.group(1))
+                        && getModIdSet().contains(matcher.group(1))) {
+                    return matcher.group(1);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    @Unique
+    private static List<Suspect> collectSuspects(String cause) {
+        Map<String, Suspect> found = new LinkedHashMap<String, Suspect>();
+        String explicit = findExplicitMod(cause);
+        if (explicit != null) {
+            found.put(explicit, new Suspect(
+                    explicit, -1, null, true, suspectPriority(explicit), 1000
+            ));
+        }
+        int frames = 0;
+        for (String line : cause.split("\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("at ")) {
+                continue;
+            }
+            if (++frames > 60) {
+                break;
+            }
+            int paren = trimmed.indexOf('(');
+            if (paren <= 3) {
+                continue;
+            }
+            String method = trimmed.substring(3, paren).trim();
+            int dot = method.lastIndexOf('.');
+            if (dot <= 0) {
+                continue;
+            }
+            String className = method.substring(0, dot);
+            String methodName = method.substring(dot + 1);
+            String mixinMod = findModForMixinMethod(methodName);
+            String modId = mixinMod != null ? mixinMod : findModForClass(className);
+            if (modId != null) {
+                int priority = suspectPriority(modId);
+                int score = (mixinMod != null ? 300 : (priority == 1 ? 200 : 80))
+                        - Math.min(frames, 60);
+                String displayClass = mixinMod == null
+                        ? className
+                        : className + "." + methodName;
+                Suspect previous = found.get(modId);
+                if (previous == null || score > previous.score) {
+                    found.put(modId, new Suspect(
+                            modId, frames, displayClass, false, priority, score
+                    ));
+                }
+                if (found.size() >= 16) {
+                    break;
+                }
+            }
+        }
+
+        List<Suspect> ordered = new ArrayList<Suspect>(found.values());
+        Collections.sort(ordered, new Comparator<Suspect>() {
+            @Override
+            public int compare(Suspect left, Suspect right) {
+                if (left.explicit != right.explicit) {
+                    return left.explicit ? -1 : 1;
+                }
+                if (left.score != right.score) {
+                    return right.score - left.score;
+                }
+                if (left.priority != right.priority) {
+                    return left.priority - right.priority;
+                }
+                return left.frame - right.frame;
+            }
+        });
+        return ordered;
+    }
+
+    @Unique
+    private static String firstLine(String cause) {
+        int newline = cause.indexOf('\n');
+        return newline >= 0 ? cause.substring(0, newline) : cause;
+    }
+
+    @Unique
+    private static String findRootCauseLine(String cause) {
+        String root = null;
+        for (String line : cause.split("\n")) {
+            if (line.startsWith("Caused by: ")) {
+                root = line;
+            }
+        }
+        return root != null ? root : firstLine(cause);
+    }
+
+    @Unique
+    private static final String LINK_MEMORY = "https://help.minecraft.net/hc/en-us";
+    @Unique
+    private static final String LINK_JAVA = "https://adoptium.net/";
+    @Unique
+    private static final String LINK_FABRIC = "https://wiki.fabricmc.net/";
+    @Unique
+    private static final String LINK_MODRINTH = "https://modrinth.com/mods";
+    @Unique
+    private static final String LINK_MIXIN = "https://github.com/SpongePowered/Mixin/wiki";
+
+    @Unique
+    private static String extractMissingClass(String cause) {
+        try {
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("(?:NoClassDefFoundError|ClassNotFoundException):\\s*([^\\s]+)")
+                    .matcher(cause);
+            if (matcher.find()) {
+                return matcher.group(1);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    @Unique
+    private static CauseAdvice analyzeCause(String cause) {
+        if (cause == null || cause.isEmpty()) {
+            return null;
+        }
+        String lower = cause.toLowerCase(Locale.ROOT);
+        String detail = shorten(firstLine(findRootCauseLine(cause)), 180);
+
+        if (lower.contains("outofmemoryerror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.out_of_memory.reason"),
+                    tr("crash.better-crash-reports.cause.out_of_memory.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("unsupportedclassversionerror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.unsupported_java.reason", detail),
+                    tr("crash.better-crash-reports.cause.unsupported_java.action"),
+                    LINK_JAVA
+            );
+        }
+        if (lower.contains("modresolutionexception")
+                || lower.contains("incompatible mod set")
+                || lower.contains("incompatible mods")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.mod_resolution.reason", detail),
+                    tr("crash.better-crash-reports.cause.mod_resolution.action"),
+                    LINK_FABRIC
+            );
+        }
+        if (lower.contains("mixinapplyerror")
+                || lower.contains("mixinexception")
+                || lower.contains("invalidmixinexception")
+                || lower.contains("mixin apply")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.mixin.reason", detail),
+                    tr("crash.better-crash-reports.cause.mixin.action"),
+                    LINK_MIXIN
+            );
+        }
+        if (lower.contains("noclassdeffounderror") || lower.contains("classnotfoundexception")) {
+            String missing = extractMissingClass(cause);
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.missing_class.reason",
+                            missing == null ? detail : missing),
+                    tr("crash.better-crash-reports.cause.missing_class.action"),
+                    LINK_MODRINTH
+            );
+        }
+        if (lower.contains("nosuchmethoderror")
+                || lower.contains("nosuchfielderror")
+                || lower.contains("abstractmethoderror")
+                || lower.contains("incompatibleclasschangeerror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.version_mismatch.reason", detail),
+                    tr("crash.better-crash-reports.cause.version_mismatch.action"),
+                    LINK_MODRINTH
+            );
+        }
+        if (lower.contains("stackoverflowerror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.stack_overflow.reason"),
+                    tr("crash.better-crash-reports.cause.stack_overflow.action"),
+                    LINK_FABRIC
+            );
+        }
+        if (lower.contains("unsatisfiedlinkerror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.native.reason", detail),
+                    tr("crash.better-crash-reports.cause.native.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("opengl") || lower.contains("glfw")
+                || lower.contains("glstate") || lower.contains("pixel format")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.opengl.reason", detail),
+                    tr("crash.better-crash-reports.cause.opengl.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("exceptionininitializererror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.init_error.reason", detail),
+                    tr("crash.better-crash-reports.cause.init_error.action"),
+                    LINK_FABRIC
+            );
+        }
+        if (lower.contains("accessdeniedexception")
+                || lower.contains("access denied")
+                || lower.contains("securityexception")
+                || lower.contains("filesystemexception")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.access_denied.reason", detail),
+                    tr("crash.better-crash-reports.cause.access_denied.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("verifyerror")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.verify_error.reason", detail),
+                    tr("crash.better-crash-reports.cause.verify_error.action"),
+                    LINK_MODRINTH
+            );
+        }
+        if (lower.contains("concurrentmodificationexception")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.concurrent_modification.reason"),
+                    tr("crash.better-crash-reports.cause.concurrent_modification.action"),
+                    LINK_MODRINTH
+            );
+        }
+        if (lower.contains("watchdog")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.watchdog.reason"),
+                    tr("crash.better-crash-reports.cause.watchdog.action"),
+                    LINK_FABRIC
+            );
+        }
+        if (lower.contains("region file") || lower.contains("chunk file")
+                || lower.contains("corrupted chunk") || lower.contains("corrupt chunk")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.world_corruption.reason", detail),
+                    tr("crash.better-crash-reports.cause.world_corruption.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("zipexception") || lower.contains("invalid mod jar")
+                || lower.contains("zip file")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.corrupt_jar.reason", detail),
+                    tr("crash.better-crash-reports.cause.corrupt_jar.action"),
+                    LINK_MODRINTH
+            );
+        }
+        if (lower.contains("exception ticking entity")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.entity_tick.reason", detail),
+                    tr("crash.better-crash-reports.cause.entity_tick.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("exception ticking block")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.block_tick.reason", detail),
+                    tr("crash.better-crash-reports.cause.block_tick.action"),
+                    LINK_MEMORY
+            );
+        }
+        if (lower.contains("decoderexception") || lower.contains("internal exception")
+                || lower.contains("packet")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.network.reason", detail),
+                    tr("crash.better-crash-reports.cause.network.action"),
+                    LINK_FABRIC
+            );
+        }
+        if (lower.contains("classcastexception")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.class_cast.reason", detail),
+                    tr("crash.better-crash-reports.cause.class_cast.action"),
+                    LINK_MODRINTH
+            );
+        }
+        if (lower.contains("missing registry") || lower.contains("unknown registry")
+                || lower.contains("registry entry")) {
+            return new CauseAdvice(
+                    tr("crash.better-crash-reports.cause.registry.reason", detail),
+                    tr("crash.better-crash-reports.cause.registry.action"),
+                    LINK_MEMORY
+            );
+        }
+        return null;
+    }
+
+    @Unique
+    private static boolean isInitCrash(String cause) {
+        return cause.contains("onInitialize")
+                || cause.contains("ModInitializer")
+                || cause.contains("Initializing mod");
+    }
+
+    @Unique
+    private static String sectionDetail(String text, String key) {
+        String prefix = "\n\t" + key + ":";
+        int start = text.indexOf(prefix);
+        if (start < 0) {
+            return null;
+        }
+        start += prefix.length();
+        while (start < text.length() && text.charAt(start) == ' ') {
+            start++;
+        }
+        int end = text.indexOf('\n', start);
+        if (end < 0) {
+            end = text.length();
+        }
+        String value = text.substring(start, end).trim();
+        if (value.isEmpty()) {
+            return null;
+        }
+        if (value.length() > 200) {
+            value = value.substring(0, 200) + "...";
+        }
+        return value;
+    }
+
+    @Unique
+    private static String sectionTitle(String text) {
+        int newline = text.indexOf('\n');
+        String first = newline >= 0 ? text.substring(0, newline) : text;
+        if (first.startsWith("--")) {
+            first = first.substring(2);
+        }
+        if (first.endsWith(" --")) {
+            first = first.substring(0, first.length() - 3);
+        }
+        return first.trim();
+    }
+
+    @Unique
+    private List<String> collectCrashContext() {
+        List<String> lines = new ArrayList<String>();
+        boolean blockAdded = false;
+        boolean entityAdded = false;
+        boolean dimensionAdded = false;
+        try {
+            for (CrashReportSection section : this.otherSections) {
+                StringBuilder sectionText = new StringBuilder();
+                section.addStackTrace(sectionText);
+                String text = sectionText.toString();
+                int stack = text.indexOf("\nStacktrace:");
+                if (stack >= 0) {
+                    text = text.substring(0, stack);
+                }
+
+                if (!blockAdded) {
+                    String blockType = sectionDetail(text, "Block type");
+                    if (blockType != null) {
+                        String location = sectionDetail(text, "Block location");
+                        if (location != null) {
+                            blockType = blockType + " @ " + location;
+                        }
+                        lines.add(tr("crash.better-crash-reports.context.block", blockType));
+                        blockAdded = true;
+                    }
+                }
+                if (!entityAdded) {
+                    String entityType = sectionDetail(text, "Entity type");
+                    if (entityType != null) {
+                        String name = sectionDetail(text, "Entity name");
+                        if (name != null) {
+                            entityType = entityType + " (" + name + ")";
+                        }
+                        lines.add(tr("crash.better-crash-reports.context.entity", entityType));
+                        entityAdded = true;
+                    }
+                }
+                if (!dimensionAdded) {
+                    String dimension = sectionDetail(text, "Dimension");
+                    if (dimension != null) {
+                        lines.add(tr("crash.better-crash-reports.context.dimension", dimension));
+                        dimensionAdded = true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return lines;
+    }
+
+    @Unique
+    private static String shorten(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String value = text.replace('\n', ' ')
+                .replace('\r', ' ')
+                .replaceAll("<[^>]+>", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (value.length() > max) {
+            value = value.substring(0, max) + "...";
+        }
+        return value;
+    }
+
+    @Unique
+    private static String getHomepage(ModMetadata metadata) {
+        try {
+            Optional<String> homepage = metadata.getContact().get("homepage");
+            if (homepage.isPresent() && !homepage.get().trim().isEmpty()) {
+                return homepage.get().trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    @Unique
+    private void genAdvA(StringBuilder stringBuilder, Suspect suspect) {
         String[] advises = new String[]{
                 "crash.better-crash-reports.adv_a.1",
                 "crash.better-crash-reports.adv_a.2",
@@ -115,203 +713,293 @@ public abstract class CrashReportMixin {
                 "crash.better-crash-reports.adv_a.4",
                 "crash.better-crash-reports.adv_a.5"
         };
-        ModMetadata metadata = getModMetadata(mod_id);
-        Random random = new Random();
-        stringBuilder.append(Text.translatable(advises[random.nextInt(5)], getModName(mod_id)).getString());
+        String modId = suspect.id;
+        ModMetadata metadata = getModMetadata(modId);
+        String modName = getModName(modId);
+        stringBuilder.append(tr(advises[RANDOM.nextInt(advises.length)], modName));
+        ensureBlankLine(stringBuilder);
+        stringBuilder.append(tr(
+                "crash.better-crash-reports.advice.confidence",
+                tr("crash.better-crash-reports.confidence." + suspect.confidenceKey())
+        )).append("\n");
+        String evidence = suspect.explicit
+                ? tr("crash.better-crash-reports.evidence.explicit")
+                : tr("crash.better-crash-reports.evidence.frame",
+                        String.valueOf(suspect.frame),
+                        shorten(suspect.className == null ? "?" : suspect.className, 120));
+        stringBuilder.append(tr(
+                "crash.better-crash-reports.advice.evidence",
+                evidence
+        )).append("\n");
         if (metadata != null) {
-            stringBuilder.append("\n");
-            stringBuilder.append("--- ").append(Text.translatable("crash.better-crash-reports.mod_info").getString()).append(" ---\n");
-            stringBuilder.append(Text.translatable("crash.better-crash-reports.mod_info.name").getString()).append(getModName(mod_id)).append("\n");
-            stringBuilder.append(Text.translatable("crash.better-crash-reports.mod_info.mod_id").getString()).append(metadata.getId()).append("\n");
-            stringBuilder.append(Text.translatable("crash.better-crash-reports.mod_info.version").getString()).append(metadata.getVersion()).append("\n");
-            stringBuilder.append(Text.translatable("crash.better-crash-reports.mod_info.author").getString()).append(getAuthorInString(metadata)).append("\n");
-            stringBuilder.append(Text.translatable("crash.better-crash-reports.mod_info.description").getString()).append(metadata.getDescription());
+            ensureBlankLine(stringBuilder);
+            stringBuilder.append("--- ").append(tr("crash.better-crash-reports.mod_info")).append(" ---\n");
+            stringBuilder.append(tr("crash.better-crash-reports.mod_info.name")).append(modName).append("\n");
+            stringBuilder.append(tr("crash.better-crash-reports.mod_info.mod_id")).append(metadata.getId()).append("\n");
+            stringBuilder.append(tr("crash.better-crash-reports.mod_info.version")).append(metadata.getVersion()).append("\n");
+            stringBuilder.append(tr("crash.better-crash-reports.mod_info.author")).append(getAuthorInString(metadata)).append("\n");
+            String description = shorten(metadata.getDescription(), 300);
+            if (!description.isEmpty()) {
+                stringBuilder.append(tr("crash.better-crash-reports.mod_info.description")).append(description).append("\n");
+            }
+            String homepage = getHomepage(metadata);
+            if (homepage != null) {
+                stringBuilder.append(tr("crash.better-crash-reports.mod_info.homepage")).append(homepage).append("\n");
+            }
         }
     }
+
     @Unique
     private static @Nullable ModMetadata getModMetadata(String modId) {
-        Optional<ModContainer> optionalContainer = FabricLoader.getInstance().getModContainer(modId);
-        return optionalContainer.map(ModContainer::getMetadata).orElse(null);
+        try {
+            Optional<ModContainer> optionalContainer = FabricLoader.getInstance().getModContainer(modId);
+            return optionalContainer.map(ModContainer::getMetadata).orElse(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     @Unique
     private static String getAuthorInString(ModMetadata metadata) {
-        StringBuilder sb = new StringBuilder();
-        for (Person person : metadata.getAuthors()){
-            sb.append(person.getName()).append(" ");
-        }
-        return sb.toString();
-    }
-    @Unique
-    private void generate_advise(StringBuilder stringBuilder){
-        stringBuilder.append("\n").append(Text.translatable("crash.better-crash-reports.adv").getString()).append("\n");
-        String[] lines = getCauseAsString().split("\n");
+        List<String> authors = new ArrayList<String>();
         try {
-            if (lines[0].contains("provided by")) {
-                if (mods_contains_modid(lines[0].split("provided by")[1].split(" at")[0].split("'")[1])) {
-                    String mod_id = lines[0].split("provided by")[1].split(" at")[0].split("'")[1];
-                    genAdvA(stringBuilder, mod_id);
-                } else {
-                    stringBuilder.append(Text.translatable("crash.better-crash-reports.unknown").getString());
-                }
-            } else if (lines[0].contains("Manually triggered debug crash")) {
-                stringBuilder.append(Text.translatable("crash.better-crash-reports.adv_b").getString());
-            } else {
-                Set<String> possibleMods = new HashSet<>();
-
-                // 方法1：原来的 $ 符号方法
-                for (String line : lines) {
-                    String mod_id = "";
-                    try{
-                        mod_id = line.split("\\$")[line.split("\\$").length - 2];
-                    } catch (IndexOutOfBoundsException ignored) {}
-
-                    if (!mod_id.isEmpty() && mods_contains_modid(mod_id)) {
-                        possibleMods.add(mod_id);
-                    }
-                }
-
-                // 方法2：直接从类名匹配模组ID
-                if (possibleMods.isEmpty()) {
-                    for (String line : lines) {
-                        if (!line.startsWith("\tat ")) continue;
-
-                        // 提取类名
-                        String classPart = line.substring(line.lastIndexOf("at ") + 3);
-                        if (classPart.contains("//")) {
-                            classPart = classPart.substring(classPart.indexOf("//") + 2);
-                        }
-                        int parenIndex = classPart.indexOf('(');
-                        if (parenIndex > 0) {
-                            String fullClassName = classPart.substring(0, parenIndex);
-                            int lastDot = fullClassName.lastIndexOf('.');
-                            if (lastDot > 0) {
-                                String className = fullClassName.substring(0, lastDot);
-
-                                // 检查所有模组ID
-                                for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
-                                    String modId = mod.getMetadata().getId();
-                                    if (!className.startsWith("net.minecraft") &&
-                                            !className.startsWith("com.mojang") &&
-                                            !className.startsWith("net.fabricmc") &&
-                                            !className.startsWith("java.") &&  // 过滤Java类
-                                            !className.startsWith("javax.") && // 过滤Java类
-                                            !className.startsWith("org.lwjgl") &&
-                                            className.contains(modId)) {
-                                        possibleMods.add(modId);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 方法3：基于包名的启发式匹配（简化版）
-                if (possibleMods.isEmpty()) {
-                    for (String line : lines) {
-                        if (!line.startsWith("\tat ")) continue;
-
-                        String classPart = line.substring(line.lastIndexOf("at ") + 3);
-                        if (classPart.contains("//")) {
-                            classPart = classPart.substring(classPart.indexOf("//") + 2);
-                        }
-                        int parenIndex = classPart.indexOf('(');
-                        if (parenIndex > 0) {
-                            String fullClassName = classPart.substring(0, parenIndex);
-                            int lastDot = fullClassName.lastIndexOf('.');
-                            if (lastDot > 0) {
-                                String className = fullClassName.substring(0, lastDot);
-                                String[] parts = className.split("\\.");
-
-                                // 跳过常见的顶级域名
-                                int startIdx = 0;
-                                if (parts.length > 2 && parts[0].matches("^(com|net|org|io|me)$")) {
-                                    startIdx = 1;
-                                }
-
-                                // 尝试每个包名部分
-                                for (int i = startIdx; i < parts.length; i++) {
-                                    String candidate = parts[i];
-                                    // 跳过常见的内部包名
-                                    if (candidate.matches("^(api|client|common|core|impl|internal|server|util|mixin)$")) {
-                                        continue;
-                                    }
-                                    if (mods_contains_modid(candidate)) {
-                                        possibleMods.add(candidate);
-                                        break;
-                                    }
-                                    // 尝试带连字符的版本
-                                    String withHyphen = candidate.replace('.', '-');
-                                    if (mods_contains_modid(withHyphen)) {
-                                        possibleMods.add(withHyphen);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 输出结果
-                if (!possibleMods.isEmpty()) {
-                    if (possibleMods.size() == 1) {
-                        genAdvA(stringBuilder, possibleMods.iterator().next());
-                    } else {
-                        stringBuilder.append(Text.translatable("crash.better-crash-reports.multiple_mods").getString()).append("\n");
-                        for (String modId : possibleMods) {
-                            stringBuilder.append("  - ").append(getModName(modId)).append(" (").append(modId).append(")\n");
-                        }
-                    }
-                } else {
-                    stringBuilder.append(Text.translatable("crash.better-crash-reports.unknown").getString());
-                }
+            for (Person person : metadata.getAuthors()) {
+                authors.add(person.getName());
             }
-        } catch (Exception e) {
-            // 确保不会在崩溃报告中再次崩溃
-            stringBuilder.append(Text.translatable("crash.better-crash-reports.unknown").getString());
+        } catch (Throwable ignored) {
+        }
+        if (authors.isEmpty()) {
+            return "?";
+        }
+        return String.join(", ", authors);
+    }
+
+    @Unique
+    private void generate_advise(StringBuilder stringBuilder) {
+        try {
+            String cause = getCauseAsString();
+            if (cause == null) {
+                cause = "";
+            }
+
+            stringBuilder.append("\n").append(tr("crash.better-crash-reports.adv")).append("\n");
+            ensureBlankLine(stringBuilder);
+
+            if (cause.contains("Manually triggered debug crash")) {
+                stringBuilder.append(tr("crash.better-crash-reports.adv_b"));
+                return;
+            }
+
+            CauseAdvice causeMatch = analyzeCause(cause);
+            if (causeMatch != null) {
+                stringBuilder.append(tr("crash.better-crash-reports.cause.reason_label"))
+                        .append(": ").append(causeMatch.reason).append("\n");
+                ensureBlankLine(stringBuilder);
+                stringBuilder.append(tr("crash.better-crash-reports.cause.action_label"))
+                        .append(":\n").append(causeMatch.action).append("\n");
+                ensureBlankLine(stringBuilder);
+                stringBuilder.append(tr("crash.better-crash-reports.cause.link_label"))
+                        .append(": ").append(causeMatch.link).append("\n");
+            }
+
+            boolean initCrash = isInitCrash(cause);
+            if (initCrash) {
+                ensureBlankLine(stringBuilder);
+                stringBuilder.append(tr("crash.better-crash-reports.init")).append("\n");
+            }
+
+            List<Suspect> suspects = collectSuspects(cause);
+            if (!suspects.isEmpty()) {
+                ensureBlankLine(stringBuilder);
+                Suspect primary = suspects.get(0);
+                genAdvA(stringBuilder, primary);
+                if (suspects.size() > 1) {
+                    StringBuilder names = new StringBuilder();
+                    int count = 0;
+                    for (Suspect suspect : suspects) {
+                        if (suspect.id.equals(primary.id)) {
+                            continue;
+                        }
+                        if (count >= 4) {
+                            break;
+                        }
+                        if (names.length() > 0) {
+                            names.append(", ");
+                        }
+                        names.append(getModName(suspect.id)).append(" (")
+                                .append(suspect.id).append(")");
+                        count++;
+                    }
+                    if (names.length() > 0) {
+                        ensureBlankLine(stringBuilder);
+                        stringBuilder.append(tr(
+                                "crash.better-crash-reports.also_suspects", names.toString())).append("\n");
+                    }
+                }
+            } else if (causeMatch == null && !initCrash) {
+                stringBuilder.append(tr("crash.better-crash-reports.unknown")).append("\n");
+            }
+
+            for (String context : collectCrashContext()) {
+                ensureBlankLine(stringBuilder);
+                stringBuilder.append(context).append("\n");
+            }
+        } catch (Throwable ignored) {
+            stringBuilder.append(tr("crash.better-crash-reports.unknown"));
         }
     }
 
     @Inject(at = @At(value = "HEAD"), method = "asString", cancellable = true)
-    public void asString(CallbackInfoReturnable<String> cir){
+    public void asString(CallbackInfoReturnable<String> cir) {
+        BetterCrashReportsConfig config = BetterCrashReportsConfig.load();
         StringBuilder sb = new StringBuilder();
-        sb.append("---- ").append(Text.translatable("crash.better-crash-reports.title").getString()).append(" ---\n");
-        sb.append("// ");
-        sb.append(generateWittyComment());
-        sb.append("\n\n");
-        sb.append(Text.translatable("crash.better-crash-reports.time").getString());
+        appendCustomText(sb, config.customText.header, true);
+        sb.append("---- ").append(tr("crash.better-crash-reports.title")).append(" ---\n");
+        String comment = generateWittyComment(config);
+        if (!comment.isEmpty()) {
+            sb.append("// ").append(comment).append("\n");
+        }
+        sb.append("\n");
+        sb.append(tr("crash.better-crash-reports.time"));
         sb.append(DATE_TIME_FORMATTER.format(ZonedDateTime.now()));
         sb.append("\n");
-        sb.append(Text.translatable("crash.better-crash-reports.description").getString());
+        sb.append(tr("crash.better-crash-reports.description"));
         sb.append(getMessage());
         sb.append("\n\n");
-        sb.append(Text.translatable("crash.better-crash-reports.thread").getString()).append(Thread.currentThread().getName()).append("\n");
-        sb.append(Text.translatable("crash.better-crash-reports.stacktrace").getString());
+        sb.append(tr("crash.better-crash-reports.thread"))
+                .append(Thread.currentThread().getName()).append("\n");
+        sb.append(tr("crash.better-crash-reports.stacktrace"));
         sb.append("\n");
         sb.append(getModifiedCauseAsString());
-        sb.append("\n\n").append(Text.translatable("crash.better-crash-reports.mod_used").getString()).append("\n");
-        for (ModContainer mod:FabricLoader.getInstance().getAllMods()){
-            sb.append("\t- ").append(mod.toString()).append("\n");
+        sb.append("\n\n");
+        sb.append(tr("crash.better-crash-reports.mod_used")).append("\n");
+        for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
+            sb.append("\t- ").append(mod).append("\n");
         }
         generate_advise(sb);
-        sb.append("\n\n");
-        sb.append(Text.translatable("crash.better-crash-reports.other_infos").getString());
-        sb.append("\n");
-        sb.append("-".repeat(87));
-        sb.append("\n\n");
-        if ((this.stackTrace == null || this.stackTrace.length == 0) && !this.otherSections.isEmpty()) {
-            this.stackTrace = ArrayUtils.subarray(this.otherSections.get(0).getStackTrace(), 0, 1);
-        }
-
-        for(CrashReportSection crashReportSection : this.otherSections) {
-            crashReportSection.addStackTrace(sb);
-            sb.append("\n\n");
-        }
-
-        this.systemDetailsSection.writeTo(sb);
-
+        appendHardware(sb);
+        appendMemoryAnalysis(sb, config);
+        appendOtherInfo(sb);
+        StringBuilder systemDetails = new StringBuilder();
+        this.systemDetailsSection.writeTo(systemDetails);
+        sb.append(SystemDetailsLocalizer.localize(systemDetails.toString(),
+                BetterCrashReportsLang.isChinese()));
+        appendCustomText(sb, config.customText.footer, false);
         cir.setReturnValue(sb.toString());
     }
+
+    @Unique
+    private static void appendCustomText(StringBuilder sb, String text, boolean header) {
+        if (text == null || text.trim().isEmpty()) {
+            return;
+        }
+        if (!header) {
+            if (sb.length() > 0 && !sb.toString().endsWith("\n")) {
+                sb.append("\n");
+            }
+            if (sb.length() > 0 && !sb.toString().endsWith("\n\n")) {
+                sb.append("\n");
+            }
+        }
+        sb.append(text);
+        if (!text.endsWith("\n")) {
+            sb.append("\n");
+        }
+        if (header) {
+            sb.append("\n");
+        }
+    }
+
+    @Unique
+    private static void ensureBlankLine(StringBuilder sb) {
+        if (sb.length() == 0) {
+            return;
+        }
+        if (sb.charAt(sb.length() - 1) != '\n') {
+            sb.append('\n');
+        }
+        if (sb.length() < 2 || sb.charAt(sb.length() - 2) != '\n') {
+            sb.append('\n');
+        }
+    }
+
+    @Unique
+    private static void appendHardware(StringBuilder sb) {
+        BetterCrashReportsDiagnostics.HardwareInfo info =
+                BetterCrashReportsDiagnostics.hardware();
+        String unavailable = tr("crash.better-crash-reports.unavailable");
+        ensureBlankLine(sb);
+        sb.append(tr("crash.better-crash-reports.hardware")).append("\n");
+        sb.append(tr("crash.better-crash-reports.hardware.cpu",
+                info.cpu == null ? unavailable : info.cpu)).append("\n");
+        sb.append(tr("crash.better-crash-reports.hardware.gpu",
+                info.gpu == null ? unavailable : info.gpu)).append("\n");
+        sb.append(tr("crash.better-crash-reports.hardware.vram",
+                info.vram == null ? unavailable : info.vram)).append("\n");
+        sb.append(tr("crash.better-crash-reports.hardware.memory",
+                info.memory == null ? unavailable : info.memory)).append("\n");
+        String javaVersion = System.getProperty("java.version", "?");
+        String javaVendor = System.getProperty("java.vendor", "?");
+        sb.append(tr("crash.better-crash-reports.hardware.java", javaVersion, javaVendor))
+                .append("\n");
+    }
+
+    @Unique
+    private static void appendMemoryAnalysis(StringBuilder sb, BetterCrashReportsConfig config) {
+        if (config.memoryAnalysis == null || !config.memoryAnalysis.enabled) {
+            return;
+        }
+        long maxBytes = Runtime.getRuntime().maxMemory();
+        long maxMb = maxBytes / 1048576L;
+        int minimumMb = config.memoryAnalysis.minimumMb;
+        int recommendedMb = config.memoryAnalysis.recommendedMb;
+        BetterCrashReportsDiagnostics.HardwareInfo hardware =
+                BetterCrashReportsDiagnostics.hardware();
+        ensureBlankLine(sb);
+        sb.append(tr("crash.better-crash-reports.memory_analysis")).append("\n");
+        sb.append(tr("crash.better-crash-reports.memory_analysis.allocated",
+                BetterCrashReportsDiagnostics.formatBytes(maxBytes))).append("\n");
+        sb.append(tr("crash.better-crash-reports.memory_analysis.minimum",
+                BetterCrashReportsDiagnostics.formatBytes(minimumMb * 1048576L))).append("\n");
+        sb.append(tr("crash.better-crash-reports.memory_analysis.recommended",
+                BetterCrashReportsDiagnostics.formatBytes(recommendedMb * 1048576L))).append("\n");
+        String result;
+        if (maxMb < minimumMb) {
+            result = tr("crash.better-crash-reports.memory_analysis.low");
+        } else if (maxMb < recommendedMb) {
+            result = tr("crash.better-crash-reports.memory_analysis.below_recommended");
+        } else if (hardware.memoryBytes > 0 && maxBytes > hardware.memoryBytes) {
+            result = tr("crash.better-crash-reports.memory_analysis.over_allocated");
+        } else if (hardware.memoryBytes > 0
+                && hardware.memoryBytes < recommendedMb * 1048576L) {
+            result = tr("crash.better-crash-reports.memory_analysis.system_low");
+        } else {
+            result = tr("crash.better-crash-reports.memory_analysis.ok");
+        }
+        sb.append(tr("crash.better-crash-reports.memory_analysis.result", result)).append("\n");
+    }
+
+    @Unique
+    private void appendOtherInfo(StringBuilder sb) {
+        ensureBlankLine(sb);
+        sb.append(tr("crash.better-crash-reports.other_infos")).append("\n");
+        for (int i = 0; i < 87; i++) {
+            sb.append('-');
+        }
+        sb.append("\n\n");
+        if ((this.stackTrace == null || this.stackTrace.length == 0)
+                && !this.otherSections.isEmpty()) {
+            this.stackTrace = ArrayUtils.subarray(
+                    this.otherSections.get(0).getStackTrace(), 0, 1);
+        }
+        for (CrashReportSection section : this.otherSections) {
+            StringBuilder sectionText = new StringBuilder();
+            section.addStackTrace(sectionText);
+            sb.append(sectionText);
+            sb.append("\n\n");
+        }
+    }
+
     @Unique
     private String joinListWithSeparator(List<String> list, @Nullable String separator){
         StringBuilder stringBuilder = new StringBuilder();
@@ -327,23 +1015,25 @@ public abstract class CrashReportMixin {
     @Unique
     private String getModifiedCauseAsString() {
         String cause = getCauseAsString();
-        try{
-            String[] splitCause = cause.split("\n");
-            String cause_string = splitCause[0].split(": ")[0];
-            String modified_cause_string = cause_string + (Text.translatable(cause_string).getString().equals(cause_string) ? "" : "(" + Text.translatable(cause_string).getString() + ")");
-            if (splitCause[0].split(": ").length != 1){
-                List<String> causeList = Arrays.asList(splitCause[0].split(": "));
-                causeList.set(0, modified_cause_string);
-                String causeFirstLine = joinListWithSeparator(causeList, ": ");
-                List<String> modifiedSplitCause = Arrays.asList(splitCause);
-                modifiedSplitCause.set(0, causeFirstLine);
-                cause = joinListWithSeparator(modifiedSplitCause, "\n");
-            }
-        } catch (IndexOutOfBoundsException ignored){
+        if (cause == null) {
+            return "";
         }
-        return cause;
+        try {
+            int newline = cause.indexOf(10);
+            String first = newline >= 0 ? cause.substring(0, newline) : cause;
+            String rest = newline >= 0 ? cause.substring(newline) : "";
+            int separator = first.indexOf(": ");
+            String exceptionName = separator >= 0 ? first.substring(0, separator) : first;
+            String message = separator >= 0 ? first.substring(separator) : "";
+            String translated = tr(exceptionName);
+            String modified = translated.equals(exceptionName)
+                    ? exceptionName
+                    : exceptionName + "(" + translated + ")";
+            return modified + message + rest;
+        } catch (Throwable ignored) {
+            return cause;
+        }
     }
-
 
     static {
         DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
