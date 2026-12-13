@@ -82,3 +82,5 @@ publishing {
 		// retrieving dependencies.
 	}
 }
+
+apply from: "https://raw.githubusercontent.com/I-hope1/Remold/v0.2.6/remold.gradle"
